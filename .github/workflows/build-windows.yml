@@ -477,14 +477,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v1.0.7"
-          $installer = "artifacts\installer\ScanPrintStudio-Setup-x64.exe"
-          gh release view $tag --repo "${{ github.repository }}" *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $installer --repo "${{ github.repository }}" --title "ScanPrint Studio v1.0.7" --notes "Windows 11 x64 installer. Fixes manual filename override while retaining Epson TWAIN ADF performance, saved image settings, and safer blank-page detection."
-          } else {
-            gh release upload $tag $installer --repo "${{ github.repository }}" --clobber
-          }
+          gh release create "v1.0.7" "artifacts\installer\ScanPrintStudio-Setup-x64.exe" --repo "${{ github.repository }}" --title "ScanPrint Studio v1.0.7" --notes "Windows 11 x64 installer. Fixes manual filename override while retaining Epson TWAIN ADF performance, saved image settings, and safer blank-page detection."
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
