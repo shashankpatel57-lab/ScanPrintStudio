@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -471,6 +471,20 @@ jobs:
           Get-FileHash artifacts\publish\ScanPrintStudio.exe -Algorithm SHA256
           Get-FileHash artifacts\publish\NAPS2.Worker.exe -Algorithm SHA256
           Get-FileHash artifacts\installer\ScanPrintStudio-Setup-x64.exe -Algorithm SHA256
+
+      - name: Publish v1.0.7 GitHub Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v1.0.7"
+          $installer = "artifacts\installer\ScanPrintStudio-Setup-x64.exe"
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $installer --repo "${{ github.repository }}" --title "ScanPrint Studio v1.0.7" --notes "Windows 11 x64 installer. Fixes manual filename override while retaining Epson TWAIN ADF performance, saved image settings, and safer blank-page detection."
+          } else {
+            gh release upload $tag $installer --repo "${{ github.repository }}" --clobber
+          }
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
