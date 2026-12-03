@@ -63,7 +63,7 @@ jobs:
           if ($scanner -notmatch "SelectFrontOnly") { throw "WIA FRONT_ONLY hotfix missing." }
           Set-Content -Path $scannerPath -Value $scanner -Encoding UTF8
 
-          # v1.0.7: Epson DS-series duplex is routed through Epson's TWAIN/Epson Scan 2 source.
+          # v1.0.8: Epson DS-series duplex is routed through Epson's TWAIN/Epson Scan 2 source.
           # WIA Automation works for single-sided acquisition on these scanners, but some Epson
           # WIA drivers reject duplex acquisition with E_INVALIDARG. NAPS2 provides a robust
           # TWAIN bridge plus a 32-bit worker so our 64-bit app can use Epson's common 32-bit DS.
@@ -150,7 +150,7 @@ jobs:
           Set-Content -Path $projectPath -Value $project -Encoding UTF8
 
 
-          # v1.0.7: persistent image defaults, one-scan manual naming, and safer blank-page detection.
+          # v1.0.8: persistent image defaults, one-scan manual naming, and safer blank-page detection.
           $models = Get-Content $modelsPath -Raw -Encoding UTF8
           $models = $models.Replace(
             '    public string? DefaultPrinterName { get; set; }',
@@ -324,7 +324,7 @@ jobs:
             Set-Content -Path $imageProcessingPath -Value ("using System.IO;" + [Environment]::NewLine + $imageProcessingText) -Encoding UTF8
           }
 
-          # Final source cleanup / validation for v1.0.7.
+          # Final source cleanup / validation for v1.0.8.
           $main = Get-Content $mainPath -Raw -Encoding UTF8
           $duplicateBlank = ('        var blankMode = copy ? CopyBlankModeCombo : ScanBlankModeCombo;' + [Environment]::NewLine) * 2
           $singleBlank = '        var blankMode = copy ? CopyBlankModeCombo : ScanBlankModeCombo;' + [Environment]::NewLine
@@ -351,7 +351,7 @@ jobs:
           if ($main -notmatch 'private void ScanOverrideNameText_TextChanged') { throw "Manual filename event handlers were not generated." }
           Set-Content -Path $mainPath -Value $main -Encoding UTF8
 
-          # v1.0.7: make the one-scan manual filename override authoritative for every profile type.
+          # v1.0.8: make the one-scan manual filename override authoritative for every profile type.
           $main = Get-Content $mainPath -Raw -Encoding UTF8
 
           $buildNamePattern = '(?s)    private string BuildBaseName\(FilingProfile profile\)\s*\{.*?\n    \}\s*\n\s*    private void ScanProfileCombo_SelectionChanged'
@@ -400,23 +400,421 @@ jobs:
           if ($main -notmatch 'string manualOverride = ScanOverrideNameText\.Text\.Trim\(\);') { throw "Manual filename override was not wired into BuildBaseName." }
           Set-Content -Path $mainPath -Value $main -Encoding UTF8
 
+          # v1.0.8: independent saved scan/copy source and sides; fast cached discovery.
+          $models = Get-Content $modelsPath -Raw -Encoding UTF8
+          $models = $models.Replace('    public int DefaultBrightness { get; set; }', ('    public int DefaultBrightness { get; set; }' + "`n" +
+            '    public string DefaultScanSource { get; set; } = "ADF";' + "`n" +
+            '    public string DefaultCopySource { get; set; } = "ADF";' + "`n" +
+            '    public ScanSides DefaultScanSides { get; set; } = ScanSides.OneSided;' + "`n" +
+            '    public ScanSides DefaultCopySides { get; set; } = ScanSides.OneSided;' + "`n" +
+            '    public List<ScannerInfo> CachedScanners { get; set; } = new();' + "`n" +
+            '    public List<PrinterInfo> CachedPrinters { get; set; } = new();'))
+          $models = $models.Replace('    public ScanSource Source { get; set; }', ('    public bool UseNativeScannerDialog { get; set; }' + "`n" + '    public ScanSource Source { get; set; }'))
+          if ($models -notmatch 'DefaultScanSides' -or $models -notmatch 'UseNativeScannerDialog') { throw "Scan preference patch missing." }
+          Set-Content $modelsPath $models -Encoding UTF8
+
+          $xaml = Get-Content $xamlPath -Raw -Encoding UTF8
+          foreach ($mode in @('Copy','Scan')) {
+            $xaml = $xaml.Replace(('x:Name="' + $mode + 'SourceCombo"'), ('x:Name="' + $mode + 'SourceCombo" SelectionChanged="' + $mode + 'SourceCombo_SelectionChanged"'))
+            $sides = '<ComboBox x:Name="' + $mode + 'SidesCombo" Margin="0,4,0,10"/>'
+            if (!$xaml.Contains($sides)) { throw "Missing sides control: $mode" }
+            $xaml = $xaml.Replace($sides, ($sides + '<CheckBox x:Name="' + $mode + 'NativeDialog" Visibility="Collapsed" Content="Use Canon ScanGear dialog (optional)" Margin="0,0,0,8"/>'))
+          }
+          $xaml = $xaml.Replace('SAVE IMAGE SETTINGS AS DEFAULT','SAVE SCAN &amp; IMAGE SETTINGS AS DEFAULT')
+          Set-Content $xamlPath $xaml -Encoding UTF8
+
+          $main = Get-Content $mainPath -Raw -Encoding UTF8
+          $main = $main.Replace('        Loaded += async (_, _) => await RefreshDevicesAsync();', ('        ApplyScannerList(_settingsService.Settings.CachedScanners ?? new());' + "`n" +
+            '        ApplyPrinterList(_settingsService.Settings.CachedPrinters ?? new());' + "`n" +
+            '        Loaded += async (_, _) => await RefreshDevicesAsync();'))
+          $main = $main.Replace('        settings.DefaultBrightness = (int)Math.Round(brightness.Value);', ('        RememberScanChoices(copy);' + "`n" + '        settings.DefaultBrightness = (int)Math.Round(brightness.Value);'))
+          $main = $main.Replace('Image enhancement settings saved as default','Scan source, sides and image settings saved as default')
+          $main = $main.Replace('RefreshDevices_Click(object sender, RoutedEventArgs e) => await RefreshDevicesAsync();','RefreshDevices_Click(object sender, RoutedEventArgs e) => await RefreshDevicesAsync(true);')
+          $main = $main.Replace('            ScannerId = scanner.Id,', ('            ScannerId = scanner.Id,' + "`n" + '            UseNativeScannerDialog = scanner.Name.Contains("GX7100", StringComparison.OrdinalIgnoreCase) && (copy ? CopyNativeDialog : ScanNativeDialog).IsChecked == true,'))
+          $main = $main.Replace('            var options = BuildScanOptions(true);', ('            var options = BuildScanOptions(true);' + "`n" + '            RememberScanChoices(true);'))
+          $main = $main.Replace('            var options = BuildScanOptions(false);', ('            var options = BuildScanOptions(false);' + "`n" + '            RememberScanChoices(false);'))
+          $main = $main.Replace('    private async void StartCopy_Click(object sender, RoutedEventArgs e)', '    private async void StartCopy_Click(object sender, RoutedEventArgs e)')
+          $main = [regex]::Replace($main, '(private async void Start(?:Scan|Copy)_Click\(object sender, RoutedEventArgs e\)\s*\{)', '$1' + "`n" + '        if (_jobActive) return;')
+          $main = $main.Replace('        BusyProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;', ('        _jobActive = busy;' + "`n" +
+            '        CopyPanel.IsEnabled = ScanPanel.IsEnabled = !busy;' + "`n" + '        BusyProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;'))
+          $main = $main.Replace('if (ScanProfileCombo.SelectedItem is FilingProfile profile)', 'if (ScanProfileCombo?.SelectedItem is FilingProfile profile && ScanFilenamePreview != null && ScanOverrideNameText != null)')
+          $main = $main.Replace('string manualOverride = ScanOverrideNameText.Text.Trim();','string manualOverride = ScanOverrideNameText?.Text.Trim() ?? "";')
+
+          $refreshCode = @'
+              private bool _refreshingDevices;
+              private bool _jobActive;
+          
+              private void ApplyScannerList(List<ScannerInfo> list)
+              {
+                  var copyId = (CopyScannerCombo.SelectedItem as ScannerInfo)?.Id ?? _settingsService.Settings.DefaultScannerId;
+                  var scanId = (ScanScannerCombo.SelectedItem as ScannerInfo)?.Id ?? _settingsService.Settings.DefaultScannerId;
+                  _scanners = list;
+                  ScannerCountText.Text = list.Count.ToString();
+                  CopyScannerCombo.ItemsSource = ScanScannerCombo.ItemsSource = list;
+                  DevicesScannersList.ItemsSource = list;
+                  CopyScannerCombo.SelectedItem = list.FirstOrDefault(s => s.Id == copyId) ?? list.FirstOrDefault();
+                  ScanScannerCombo.SelectedItem = list.FirstOrDefault(s => s.Id == scanId) ?? list.FirstOrDefault();
+              }
+          
+              private void ApplyPrinterList(List<PrinterInfo> list)
+              {
+                  var copyName = (CopyPrinterCombo.SelectedItem as PrinterInfo)?.Name ?? _settingsService.Settings.DefaultPrinterName;
+                  var printName = (PrintPrinterCombo.SelectedItem as PrinterInfo)?.Name ?? _settingsService.Settings.DefaultPrinterName;
+                  var copyDuplex = CopyDuplexCombo.SelectedItem;
+                  var printDuplex = PrintDuplexCombo.SelectedItem;
+                  _printers = list;
+                  PrinterCountText.Text = list.Count.ToString();
+                  CopyPrinterCombo.ItemsSource = PrintPrinterCombo.ItemsSource = list;
+                  DevicesPrintersList.ItemsSource = list;
+                  var fallback = list.FirstOrDefault(p => p.IsDefault) ?? list.FirstOrDefault();
+                  CopyPrinterCombo.SelectedItem = list.FirstOrDefault(p => p.Name == copyName) ?? fallback;
+                  PrintPrinterCombo.SelectedItem = list.FirstOrDefault(p => p.Name == printName) ?? fallback;
+                  if (copyDuplex != null && CopyDuplexCombo.Items.Contains(copyDuplex)) CopyDuplexCombo.SelectedItem = copyDuplex;
+                  if (printDuplex != null && PrintDuplexCombo.Items.Contains(printDuplex)) PrintDuplexCombo.SelectedItem = printDuplex;
+              }
+          
+              private async Task RefreshDevicesAsync(bool force = false)
+              {
+                  if (_refreshingDevices || _jobActive) return;
+                  _refreshingDevices = true;
+                  if (force) EpsonTwainService.ClearDeviceCache();
+                  if (!_jobActive) StatusText.Text = "Detecting devices in background...";
+                  var errors = new List<string>();
+                  async Task Scanners()
+                  {
+                      try
+                      {
+                          var list = await _scannerService.GetScannersAsync(_settingsService.Settings.CachedScanners, force);
+                          if (!_jobActive)
+                          {
+                              // Avoid resetting a user's in-progress selections when the list is unchanged.
+                              bool same = _scanners.Count == list.Count && _scanners.Zip(list).All(p =>
+                                  p.First.Id == p.Second.Id && p.First.Name == p.Second.Name &&
+                                  p.First.HasAdf == p.Second.HasAdf && p.First.HasDuplex == p.Second.HasDuplex &&
+                                  p.First.HasFlatbed == p.Second.HasFlatbed);
+                              if (!same) ApplyScannerList(list);
+                          }
+                          _settingsService.Settings.CachedScanners = list;
+                      }
+                      catch (Exception ex) { errors.Add("Scanners: " + ex.Message); }
+                  }
+                  async Task Printers()
+                  {
+                      try
+                      {
+                          var list = await _printerService.GetPrintersAsync();
+                          if (!_jobActive)
+                          {
+                              bool same = _printers.Count == list.Count && _printers.Zip(list).All(p =>
+                                  p.First.Name == p.Second.Name && p.First.IsDefault == p.Second.IsDefault &&
+                                  p.First.SupportsDuplex == p.Second.SupportsDuplex);
+                              if (!same) ApplyPrinterList(list);
+                          }
+                          _settingsService.Settings.CachedPrinters = list;
+                      }
+                      catch (Exception ex) { errors.Add("Printers: " + ex.Message); }
+                  }
+                  try
+                  {
+                      await Task.WhenAll(Scanners(), Printers());
+                      _settingsService.Save();
+                      if (!_jobActive) StatusText.Text = errors.Count == 0 ? $"Ready - {_scanners.Count} scanner(s), {_printers.Count} printer(s)" :
+                          "Device refresh incomplete: " + string.Join("; ", errors);
+                  }
+                  catch (Exception ex) { if (!_jobActive) StatusText.Text = "Device settings: " + ex.Message; }
+                  finally { _refreshingDevices = false; }
+              }
+          '@
+          $capabilityCode = @'
+              private void UpdateScannerCapabilityControls(ComboBox scannerCombo, ComboBox sourceCombo, ComboBox sidesCombo)
+              {
+                  if (sourceCombo == null || sidesCombo == null) return;
+                  bool copy = scannerCombo == CopyScannerCombo;
+                  var settings = _settingsService.Settings;
+                  if (scannerCombo.SelectedItem is not ScannerInfo scanner)
+                  {
+                      sourceCombo.ItemsSource = Array.Empty<string>();
+                      sidesCombo.ItemsSource = Array.Empty<ScanSides>();
+                      return;
+                  }
+                  var sources = new List<string>();
+                  if (scanner.HasFlatbed) sources.Add("Flatbed");
+                  if (scanner.HasAdf) sources.Add("ADF");
+                  if (sources.Count == 0) sources.Add("Flatbed");
+                  string preferred = copy ? settings.DefaultCopySource : settings.DefaultScanSource;
+                  sourceCombo.ItemsSource = sources;
+                  sourceCombo.SelectedItem = sources.Contains(preferred) ? preferred : sources[0];
+                  UpdateSidesForSource(scannerCombo, sourceCombo, sidesCombo);
+                  var dialog = copy ? CopyNativeDialog : ScanNativeDialog;
+                  if (dialog != null)
+                  {
+                      dialog.Visibility = scanner.Name.Contains("GX7100", StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
+                      if (dialog.Visibility != Visibility.Visible) dialog.IsChecked = false;
+                  }
+              }
+          
+              private void UpdateSidesForSource(ComboBox scannerCombo, ComboBox sourceCombo, ComboBox sidesCombo)
+              {
+                  if (scannerCombo == null || sourceCombo == null || sidesCombo == null) return;
+                  bool copy = scannerCombo == CopyScannerCombo;
+                  bool duplex = scannerCombo.SelectedItem is ScannerInfo scanner && scanner.HasAdf && scanner.HasDuplex &&
+                      string.Equals(Convert.ToString(sourceCombo.SelectedItem), "ADF", StringComparison.OrdinalIgnoreCase);
+                  var preferred = copy ? _settingsService.Settings.DefaultCopySides : _settingsService.Settings.DefaultScanSides;
+                  sidesCombo.ItemsSource = duplex ? new[] { ScanSides.OneSided, ScanSides.TwoSided } : new[] { ScanSides.OneSided };
+                  sidesCombo.SelectedItem = duplex ? preferred : ScanSides.OneSided;
+              }
+          
+              private void CopySourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+                  UpdateSidesForSource(CopyScannerCombo, CopySourceCombo, CopySidesCombo);
+              private void ScanSourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+                  UpdateSidesForSource(ScanScannerCombo, ScanSourceCombo, ScanSidesCombo);
+          
+              private void RememberScanChoices(bool copy)
+              {
+                  var settings = _settingsService.Settings;
+                  var source = Convert.ToString((copy ? CopySourceCombo : ScanSourceCombo).SelectedItem);
+                  var sides = (copy ? CopySidesCombo : ScanSidesCombo).SelectedItem;
+                  if (string.IsNullOrWhiteSpace(source) || sides is not ScanSides selected) return;
+                  if (copy) { settings.DefaultCopySource = source; settings.DefaultCopySides = selected; }
+                  else { settings.DefaultScanSource = source; settings.DefaultScanSides = selected; }
+                  _settingsService.Save();
+              }
+          '@
+          $refreshPattern = '(?s)    private async Task RefreshDevicesAsync\(\)\s*\{.*?\n    \}\s*(?=    private void Navigate_Click)'
+          if ($main -notmatch $refreshPattern) { throw "Refresh method not found." }
+          $main = [regex]::Replace($main, $refreshPattern, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $refreshCode + "`n`n"},1)
+          $capPattern = '(?s)    private static void UpdateScannerCapabilityControls\(ComboBox scannerCombo, ComboBox sourceCombo, ComboBox sidesCombo\)\s*\{.*?\n    \}\s*(?=    private void CopyPrinterCombo_SelectionChanged)'
+          if ($main -notmatch $capPattern) { throw "Capability method not found." }
+          $main = [regex]::Replace($main, $capPattern, [System.Text.RegularExpressions.MatchEvaluator]{param($m) $capabilityCode + "`n`n"},1)
+          Set-Content $mainPath $main -Encoding UTF8
+
+          $scanner = Get-Content $scannerPath -Raw -Encoding UTF8
+          $scanner = $scanner.Replace('GetScannersAsync() => RunStaAsync(() =>','GetScannersAsync(List<ScannerInfo>? cached = null, bool force = false) => RunStaAsync(() =>')
+          $scanner = $scanner.Replace('                bool flat = true, adf = false, duplex = false;', ('                var known = !force ? cached?.FirstOrDefault(s => s.Id == id && s.Name == name) : null;' + "`n" +
+            '                if (known != null) { scanners.Add(known); continue; }' + "`n" + '                bool flat = true, adf = false, duplex = false;'))
+          $scanner = $scanner.Replace('                scanners.Add(new ScannerInfo { Id = id, Name = name, Manufacturer = maker, HasFlatbed = flat, HasAdf = adf, HasDuplex = adf && duplex });', ('                if (name.Contains("GX7100", StringComparison.OrdinalIgnoreCase)) { flat = true; adf = true; duplex = true; }' + "`n" +
+            '                scanners.Add(new ScannerInfo { Id = id, Name = name, Manufacturer = maker, HasFlatbed = flat, HasAdf = adf, HasDuplex = adf && duplex });'))
+          $scanner = $scanner.Replace('        if (isEpson && options.Source == ScanSource.Adf)', '        if ((isEpson && options.Source == ScanSource.Adf) || options.ScannerName.Contains("GX7100", StringComparison.OrdinalIgnoreCase))')
+          if ($scanner -notmatch 'GX7100' -or $scanner -notmatch 'cached\?\.FirstOrDefault') { throw "Scanner routing/cache patch missing." }
+          Set-Content $scannerPath $scanner -Encoding UTF8
+
+          $newTwainService = @'
+          using System.IO;
+          using System.Collections.Concurrent;
+          using System.Text.RegularExpressions;
+          using NAPS2.Images;
+          using NAPS2.Images.Gdi;
+          using NAPS2.Scan;
+          using ScanPrintStudio.Helpers;
+          using ScanPrintStudio.Models;
+          using AppScanOptions = ScanPrintStudio.Models.ScanOptions;
+          using NapsScanOptions = NAPS2.Scan.ScanOptions;
+          
+          namespace ScanPrintStudio.Services;
+          
+          internal static class EpsonTwainService
+          {
+              private sealed record DeviceRoute(ScanDevice Device, Driver Driver, TwainDsm Dsm);
+              private static readonly ConcurrentDictionary<string, DeviceRoute> Routes = new();
+              public static void ClearDeviceCache() => Routes.Clear();
+          
+              public static Task<List<string>> ScanAsync(AppScanOptions options, IProgress<string>? progress)
+                  => Task.Run(async () =>
+              {
+                  bool canon = IsCanon(options);
+                  string jobDir = Path.Combine(Path.GetTempPath(), "ScanPrintStudio", Guid.NewGuid().ToString("N"));
+                  Directory.CreateDirectory(jobDir);
+                  try
+                  {
+                      var timer = System.Diagnostics.Stopwatch.StartNew();
+                      using var context = new ScanningContext(new GdiImageContext());
+                      context.SetUpWin32Worker();
+                      var controller = new ScanController(context);
+                      string key = options.ScannerId;
+                      DeviceRoute? route = null;
+                      if (Routes.TryGetValue(key, out var cached) && (!options.UseNativeScannerDialog || cached.Driver == Driver.Twain))
+                          route = cached;
+                      else
+                      {
+                          progress?.Report("Connecting to scanner driver...");
+                          var errors = new List<string>();
+                          foreach (var dsm in canon ? new[] { TwainDsm.Old, TwainDsm.New } : new[] { TwainDsm.New, TwainDsm.Old })
+                          {
+                              try
+                              {
+                                  var devices = await controller.GetDeviceList(new NapsScanOptions
+                                  {
+                                      Driver = Driver.Twain,
+                                      TwainOptions = new TwainOptions { Dsm = dsm, IncludeWiaDevices = false }
+                                  });
+                                  var match = MatchDevice(devices, options);
+                                  if (match != null) { route = new DeviceRoute(match, Driver.Twain, dsm); break; }
+                                  errors.Add($"{dsm}: {string.Join(", ", devices.Select(x => x.Name))}");
+                              }
+                              catch (Exception ex) { errors.Add($"{dsm}: {ex.Message}"); }
+                          }
+                          // Fall back to NAPS2's WIA implementation only before acquisition and only to the same Canon device.
+                          if (route == null && canon && !options.UseNativeScannerDialog)
+                          {
+                              try
+                              {
+                                  var devices = await controller.GetDeviceList(new NapsScanOptions { Driver = Driver.Wia });
+                                  var match = MatchDevice(devices, options);
+                                  if (match != null) route = new DeviceRoute(match, Driver.Wia, TwainDsm.Old);
+                              }
+                              catch (Exception ex) { errors.Add($"WIA: {ex.Message}"); }
+                          }
+                          if (route == null)
+                              throw new InvalidOperationException("No unambiguous scanner driver was found for " + options.ScannerName +
+                                  ". Install the manufacturer's scanner driver, then refresh devices. " + string.Join(" | ", errors));
+                          Routes[key] = route;
+                      }
+          
+                      var scanOptions = new NapsScanOptions
+                      {
+                          Driver = route.Driver,
+                          Device = route.Device,
+                          PaperSource = options.Source == ScanSource.Flatbed ? PaperSource.Flatbed :
+                              options.Sides == ScanSides.TwoSided ? PaperSource.Duplex : PaperSource.Feeder,
+                          Dpi = options.Dpi,
+                          BitDepth = options.ColorMode switch
+                          {
+                              ScanColorMode.Grayscale => BitDepth.Grayscale,
+                              ScanColorMode.Text => BitDepth.BlackAndWhite,
+                              _ => BitDepth.Color
+                          },
+                          PageSize = ToNapsPageSize(options.PaperSize),
+                          UseNativeUI = options.UseNativeScannerDialog && canon,
+                          MaxQuality = false,
+                          Quality = 92,
+                          TwainOptions = new TwainOptions
+                          {
+                              Dsm = route.Dsm,
+                              TransferMode = TwainTransferMode.Default,
+                              ShowProgress = options.UseNativeScannerDialog && canon,
+                              IncludeWiaDevices = false
+                          }
+                      };
+                      Log($"Selected {route.Driver}/{route.Dsm}: {route.Device.Name}; setup {timer.ElapsedMilliseconds} ms; source={options.Source}; sides={options.Sides}; dpi={options.Dpi}; paper={options.PaperSize.Name}");
+                      var rawFiles = new List<string>();
+                      progress?.Report("Starting scanner...");
+                      await foreach (var image in controller.Scan(scanOptions))
+                      {
+                          using (image)
+                          {
+                              string raw = Path.Combine(jobDir, $"raw-{rawFiles.Count + 1:000}.bmp");
+                              image.Save(raw);
+                              rawFiles.Add(raw);
+                          }
+                          if (rawFiles.Count == 1) Log($"First page received after {timer.ElapsedMilliseconds} ms");
+                          progress?.Report($"Received {rawFiles.Count} page(s)...");
+                      }
+                      if (rawFiles.Count == 0) throw new InvalidOperationException("No pages were received from the scanner.");
+                      progress?.Report("Processing scanned pages...");
+                      var output = new List<string>();
+                      foreach (var raw in rawFiles)
+                      {
+                          string jpeg = Path.Combine(jobDir, $"page-{output.Count + 1:000}.jpg");
+                          ImageProcessing.ProcessToJpeg(raw, options, jpeg);
+                          if (options.SkipBlankPages && ImageProcessing.IsBlank(jpeg, options.BlankSensitivity))
+                          { File.Delete(jpeg); continue; }
+                          output.Add(jpeg);
+                      }
+                      if (output.Count == 0) throw new InvalidOperationException("Every scanned page was detected as blank. Turn off blank-page removal and retry.");
+                      Log($"Completed {rawFiles.Count} raw, {output.Count} output; {timer.ElapsedMilliseconds} ms");
+                      foreach (var raw in rawFiles) { try { File.Delete(raw); } catch { } }
+                      return output;
+                  }
+                  catch (Exception ex)
+                  {
+                      Routes.TryRemove(options.ScannerId, out _);
+                      Log($"Scan failed: {ex}");
+                      // Do not retry acquisition automatically: a feeder may already have consumed paper.
+                      throw new InvalidOperationException(options.ScannerName + ": " + ex.Message +
+                          (canon && !options.UseNativeScannerDialog ? " If ScanGear works, try 'Use Canon ScanGear dialog'." : "") +
+                          " Details: scan-debug.log in the app settings folder.", ex);
+                  }
+              });
+          
+              private static bool IsCanon(AppScanOptions o) => o.ScannerName.Contains("GX7100", StringComparison.OrdinalIgnoreCase)
+                  || o.ScannerManufacturer.Contains("Canon", StringComparison.OrdinalIgnoreCase);
+          
+              private static ScanDevice? MatchDevice(List<ScanDevice> devices, AppScanOptions options)
+              {
+                  var id = devices.Where(d => string.Equals(d.ID, options.ScannerId, StringComparison.OrdinalIgnoreCase)).ToList();
+                  if (id.Count == 1) return id[0];
+                  string target = Normalize(options.ScannerName);
+                  var exact = devices.Where(d => Normalize(d.Name ?? "") == target).ToList();
+                  if (exact.Count == 1) return exact[0];
+                  if (exact.Count > 1) return null;
+                  // Match actual model, not any scanner from the same manufacturer.
+                  var model = Regex.Match(target, @"(?:gx\d{4}i?|ds\d{3,4}(?:ii|iii)?)", RegexOptions.IgnoreCase).Value;
+                  var matches = devices.Where(d =>
+                  {
+                      string n = Normalize(d.Name ?? "");
+                      if (n.Length == 0 || target.Length == 0) return false;
+                      return model.Length > 0 ? n.Contains(model, StringComparison.OrdinalIgnoreCase) :
+                          (n.Contains(target, StringComparison.OrdinalIgnoreCase) || target.Contains(n, StringComparison.OrdinalIgnoreCase));
+                  }).ToList();
+                  if (matches.Count == 1) return matches[0];
+                  if (matches.Count > 1)
+                  {
+                      bool network = target.Contains("network") || target.Contains("lan");
+                      var connection = matches.Where(d =>
+                      {
+                          var n = Normalize(d.Name ?? "");
+                          return network == (n.Contains("network") || n.Contains("lan"));
+                      }).ToList();
+                      if (connection.Count == 1) return connection[0];
+                  }
+                  return null;
+              }
+          
+              private static string Normalize(string s) => new(s.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+          
+              private static PageSize? ToNapsPageSize(PaperSizeInfo size)
+              {
+                  if (size.IsAuto || size.IsFullBed) return null;
+                  return size.Name switch
+                  {
+                      "A4" => PageSize.A4,
+                      "Letter" => PageSize.Letter,
+                      "Legal" => PageSize.Legal,
+                      _ => new PageSize((decimal)size.WidthInches, (decimal)size.HeightInches, PageSizeUnit.Inch)
+                  };
+              }
+          
+              private static void Log(string line)
+              {
+                  try
+                  {
+                      string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScanPrint Studio");
+                      Directory.CreateDirectory(dir);
+                      File.AppendAllText(Path.Combine(dir, "scan-debug.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {line}{Environment.NewLine}");
+                  }
+                  catch { }
+              }
+          }
+          '@
+          Set-Content $epsonPath $newTwainService -Encoding UTF8
+
           # Version corrected native build.
           $projectPath = "src\ScanPrintStudio\ScanPrintStudio.csproj"
           $project = Get-Content $projectPath -Raw -Encoding UTF8
-          $project = $project.Replace("<Version>1.0.0</Version>", "<Version>1.0.7</Version>")
-          $project = $project.Replace("<FileVersion>1.0.0.0</FileVersion>", "<FileVersion>1.0.7.0</FileVersion>")
-          $project = $project.Replace("<AssemblyVersion>1.0.0.0</AssemblyVersion>", "<AssemblyVersion>1.0.7.0</AssemblyVersion>")
+          $project = $project.Replace("<Version>1.0.0</Version>", "<Version>1.0.8</Version>")
+          $project = $project.Replace("<FileVersion>1.0.0.0</FileVersion>", "<FileVersion>1.0.8.0</FileVersion>")
+          $project = $project.Replace("<AssemblyVersion>1.0.0.0</AssemblyVersion>", "<AssemblyVersion>1.0.8.0</AssemblyVersion>")
           Set-Content -Path $projectPath -Value $project -Encoding UTF8
 
           $xamlPath = "src\ScanPrintStudio\MainWindow.xaml"
           $xaml = Get-Content $xamlPath -Raw -Encoding UTF8
-          $xaml = $xaml.Replace("v1.0.0 Native", "v1.0.7 Native")
+          $xaml = $xaml.Replace("v1.0.0 Native", "v1.0.8 Native")
           Set-Content -Path $xamlPath -Value $xaml -Encoding UTF8
 
           $issPath = "Installer\ScanPrintStudio.iss"
           $iss = Get-Content $issPath -Raw -Encoding UTF8
-          $iss = $iss.Replace('#define MyAppVersion "1.0.0"', '#define MyAppVersion "1.0.7"')
-          $iss = $iss.Replace("VersionInfoVersion=1.0.0.0", "VersionInfoVersion=1.0.7.0")
+          $iss = $iss.Replace('#define MyAppVersion "1.0.0"', '#define MyAppVersion "1.0.8"')
+          $iss = $iss.Replace("VersionInfoVersion=1.0.0.0", "VersionInfoVersion=1.0.8.0")
           Set-Content -Path $issPath -Value $iss -Encoding UTF8
 
       - name: Setup .NET 8
@@ -472,12 +870,12 @@ jobs:
           Get-FileHash artifacts\publish\NAPS2.Worker.exe -Algorithm SHA256
           Get-FileHash artifacts\installer\ScanPrintStudio-Setup-x64.exe -Algorithm SHA256
 
-      - name: Publish v1.0.7 GitHub Release
+      - name: Publish v1.0.8 GitHub Release
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.7" "artifacts\installer\ScanPrintStudio-Setup-x64.exe" --repo "${{ github.repository }}" --title "ScanPrint Studio v1.0.7" --notes "Windows 11 x64 installer. Fixes manual filename override while retaining Epson TWAIN ADF performance, saved image settings, and safer blank-page detection."
+          gh release create "v1.0.8" "artifacts\installer\ScanPrintStudio-Setup-x64.exe" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "ScanPrint Studio v1.0.8" --notes "Windows 11 x64 installer. Saves source and sides, caches device discovery, reduces repeated TWAIN enumeration and adds Canon GX7100 ScanGear support."
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
